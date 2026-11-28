@@ -1,6 +1,7 @@
 const fs = require("fs");
 const path = require("path");
 const { parseJsSymbols } = require("./jsSymbols");
+const { toLongPath } = require("../utils/longPath");
 
 // Safely load the JSON registry
 let techMap;
@@ -55,7 +56,7 @@ function extractSymbols(filePath) {
 
   if (ACORN_JS_EXTENSIONS.has(ext)) {
     try {
-      const content = fs.readFileSync(filePath, "utf-8");
+      const content = fs.readFileSync(toLongPath(filePath), "utf-8");
       return flattenJsSymbols(parseJsSymbols(content));
     } catch (error) {
       // Syntax Acorn couldn't handle - fall through to the regex path
@@ -74,7 +75,7 @@ function extractSymbols(filePath) {
   const rules = techMap.languages[langKey];
 
   try {
-    const content = fs.readFileSync(filePath, "utf-8");
+    const content = fs.readFileSync(toLongPath(filePath), "utf-8");
 
     // 2. Extract Classes dynamically
     if (rules.classPattern) {

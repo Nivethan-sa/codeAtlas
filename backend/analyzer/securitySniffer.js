@@ -1,5 +1,6 @@
 const fs = require("fs");
 const path = require("path");
+const { toLongPath } = require("../utils/longPath");
 
 // The "Bloodhound" Dictionary: Regex patterns for catastrophic leaks
 const DANGEROUS_PATTERNS = [
@@ -31,7 +32,7 @@ const DANGEROUS_PATTERNS = [
 function sniffSecrets(filePath) {
   let content = "";
   try {
-    content = fs.readFileSync(filePath, "utf-8");
+    content = fs.readFileSync(toLongPath(filePath), "utf-8");
   } catch (error) {
     return [];
   }

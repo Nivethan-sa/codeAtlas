@@ -1,140 +1,11 @@
-// const fs = require("fs");
-// const path = require("path");
-// const extractSymbols = require("./extractor");
-// const extractDatabaseSchemas = require("./schemaExtractor");
-// const sniffSecrets = require("./securitySniffer");
-
-// const IGNORE_DIRS = new Set([
-//   ".git",
-//   "node_modules",
-//   "venv",
-//   "__pycache__",
-//   "dist",
-//   "build",
-//   ".next",
-// ]);
-
-// let techMap;
-// try {
-//   const mapPath = path.join(__dirname, "technologyMap.json");
-//   techMap = JSON.parse(fs.readFileSync(mapPath, "utf-8"));
-// } catch (error) {
-//   console.error("❌ CRITICAL ERROR: Failed to load technologyMap.json");
-//   process.exit(1);
-// }
-
-// function analyzeFile(filePath) {
-//   try {
-//     const ext = path.extname(filePath);
-//     const langKey = Object.keys(techMap.languages).find((lang) =>
-//       techMap.languages[lang].extensions.includes(ext),
-//     );
-
-//     if (!langKey) return null;
-
-//     const langRules = techMap.languages[langKey];
-//     const regex = new RegExp(langRules.importPattern, "gm");
-//     const content = fs.readFileSync(filePath, "utf-8");
-
-//     const detectedImports = [];
-//     let match;
-
-//     while ((match = regex.exec(content)) !== null) {
-//       const importName = match[1] || match[2];
-//       if (importName) {
-//         detectedImports.push(importName.trim());
-//       }
-//     }
-
-//     return {
-//       language: langKey,
-//       imports: detectedImports,
-//     };
-//   } catch (error) {
-//     return null;
-//   }
-// }
-
-// function scanRepository(dirPath) {
-//   const results = {
-//     totalFiles: 0,
-//     filePaths: [],
-//     technologies: new Set(),
-//     languages: new Set(),
-//     classes: new Set(),
-//     functions: new Set(),
-//     databaseSchemas: [], // <-- 2. Array to track our database tables
-//   };
-
-//   function walkDir(currentPath) {
-//     try {
-//       const files = fs.readdirSync(currentPath);
-
-//       for (const file of files) {
-//         if (IGNORE_DIRS.has(file)) {
-//           continue;
-//         }
-
-//         const fullPath = path.join(currentPath, file);
-//         const stat = fs.statSync(fullPath);
-
-//         if (stat.isDirectory()) {
-//           walkDir(fullPath);
-//         } else {
-//           results.totalFiles++;
-//           results.filePaths.push(fullPath);
-
-//           const fileAnalysis = analyzeFile(fullPath);
-//           if (fileAnalysis) {
-//             results.languages.add(fileAnalysis.language);
-//             fileAnalysis.imports.forEach((importName) => {
-//               const foundTech = techMap.technologies.find((t) =>
-//                 t.signatures.includes(importName),
-//               );
-//               if (foundTech) {
-//                 results.technologies.add(foundTech.name);
-//               }
-//             });
-//           }
-
-//           const symbols = extractSymbols(fullPath);
-//           symbols.classes.forEach((c) => results.classes.add(c));
-//           symbols.functions.forEach((f) => results.functions.add(f));
-
-//           // <-- 3. Extract any database tables found in this file
-//           const tables = extractDatabaseSchemas(fullPath);
-//           if (tables.length > 0) {
-//             results.databaseSchemas.push(...tables);
-//           }
-//         }
-//       }
-//     } catch (error) {
-//       console.warn(`⚠️ Warning: Could not read directory ${currentPath}`);
-//     }
-//   }
-
-//   walkDir(dirPath);
-
-//   return {
-//     scannedPath: dirPath,
-//     totalFiles: results.totalFiles,
-//     filePaths: results.filePaths,
-//     languages: Array.from(results.languages),
-//     technologies: Array.from(results.technologies),
-//     classes: Array.from(results.classes),
-//     functions: Array.from(results.functions),
-//     database_models: results.databaseSchemas, // <-- 4. Export it
-//   };
-// }
-
-// module.exports = { analyzeFile, scanRepository };
-
 const fs = require("fs");
 const path = require("path");
 const extractSymbols = require("./extractor");
 const extractDatabaseSchemas = require("./schemaExtractor");
 const sniffSecrets = require("./securitySniffer");
 const extractApiRoutes = require("./apiExtractor");
+const extractCallGraph = require("./callGraphExtractor");
+const { toLongPath } = require("../utils/longPath");
 
 const IGNORE_DIRS = new Set([
   ".git",
@@ -170,8 +41,11 @@ async function analyzeFile(filePath) {
     const langRules = techMap.languages[langKey];
     const regex = new RegExp(langRules.importPattern, "gm");
 
-    // Optimized to use async non-blocking file reads
-    const content = await fs.promises.readFile(filePath, "utf-8");
+    // Optimized to use async non-blocking file reads. Wrapped with the
+    // long-path helper since this file may be several directories deep
+    // inside a cloned repo (Java/Maven projects especially) - see
+    // utils/longPath.js for why that matters on Windows.
+    const content = await fs.promises.readFile(toLongPath(filePath), "utf-8");
 
     const detectedImports = [];
     let match;
@@ -197,13 +71,13 @@ async function analyzeFile(filePath) {
  */
 async function gatherFilePaths(currentPath, fileList = []) {
   try {
-    const files = await fs.promises.readdir(currentPath);
+    const files = await fs.promises.readdir(toLongPath(currentPath));
 
     for (const file of files) {
       if (IGNORE_DIRS.has(file)) continue;
 
       const fullPath = path.join(currentPath, file);
-      const stat = await fs.promises.stat(fullPath);
+      const stat = await fs.promises.stat(toLongPath(fullPath));
 
       if (stat.isDirectory()) {
         await gatherFilePaths(fullPath, fileList);
@@ -234,6 +108,7 @@ async function scanRepository(dirPath) {
     databaseSchemas: [],
     security_vulnerabilities: [],
     api_routes: [],
+    callGraph: [],
   };
   // Dedupe on name+file (not just name) so the same class/function name in
   // two different files still shows up once per file, and we don't need a
@@ -266,7 +141,10 @@ async function scanRepository(dirPath) {
         // Run Class & Function parser
         const symbols = extractSymbols(fullPath);
         if (symbols) {
-          const relPath = path.relative(dirPath, fullPath).split(path.sep).join("/");
+          const relPath = path
+            .relative(dirPath, fullPath)
+            .split(path.sep)
+            .join("/");
           if (symbols.classes) {
             symbols.classes.forEach((c) => {
               const key = `${c}|${relPath}`;
@@ -291,6 +169,20 @@ async function scanRepository(dirPath) {
         const tables = extractDatabaseSchemas(fullPath);
         if (tables && tables.length > 0) {
           results.databaseSchemas.push(...tables);
+        }
+
+        // Run Call Graph extraction (powers the System Flow diagram's
+        // real "route -> function -> function -> DB/output" pipeline,
+        // rather than only the coarser class/table-naming heuristic).
+        const callGraphEntries = extractCallGraph(fullPath);
+        if (callGraphEntries && callGraphEntries.length > 0) {
+          const relPath = path
+            .relative(dirPath, fullPath)
+            .split(path.sep)
+            .join("/");
+          callGraphEntries.forEach((entry) => {
+            results.callGraph.push({ ...entry, file: relPath });
+          });
         }
 
         // Run Security Sniffer
@@ -322,6 +214,7 @@ async function scanRepository(dirPath) {
     database_models: results.databaseSchemas,
     api_endpoints: results.api_routes,
     security_leaks: results.security_vulnerabilities,
+    call_graph: results.callGraph,
   };
 }
 

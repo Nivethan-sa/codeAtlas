@@ -1,5 +1,6 @@
 const fs = require("fs");
 const path = require("path");
+const { toLongPath } = require("../utils/longPath");
 const { parseJsSymbols } = require("./jsSymbols");
 
 // Acorn only understands plain JS, so JSX/TS files fall back to the
@@ -246,7 +247,7 @@ function buildFileNode(filePath, relPath) {
 
   let code;
   try {
-    code = fs.readFileSync(filePath, "utf-8");
+    code = fs.readFileSync(toLongPath(filePath), "utf-8");
   } catch {
     return null;
   }

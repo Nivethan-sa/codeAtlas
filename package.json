@@ -10,5 +10,9 @@
     "seed": "npm run db:seed --prefix backend",
     "test": "npm test --prefix backend"
   },
-  "license": "ISC"
+  "license": "ISC",
+  "dependencies": {
+    "@sentry/browser": "^11.2.0",
+    "@sentry/node": "^11.1.0"
+  }
 }

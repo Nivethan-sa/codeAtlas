@@ -8,7 +8,7 @@ const router = express.Router();
 // Every past scan's score for one repository, oldest first - this is
 // what draws the trend sparkline once a repo has been audited more
 // than once.
-router.get("/:owner/:repo/history", (req, res) => {
+router.get("/:owner/:repo/history", async (req, res) => {
   try {
     const { owner, repo } = req.params;
     if (!isSafeGithubUsername(owner)) {
@@ -16,7 +16,7 @@ router.get("/:owner/:repo/history", (req, res) => {
     }
 
     const fullName = `${owner}/${repo}`;
-    const history = db.findScanHistoryForRepository(fullName);
+    const history = await db.findScanHistoryForRepository(fullName);
 
     res.json({ repository: fullName, scans: history.length, history });
   } catch (error) {

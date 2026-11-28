@@ -1,7 +1,6 @@
 const jwt = require("jsonwebtoken");
 const db = require("../db/queries");
-
-const JWT_SECRET = process.env.JWT_SECRET;
+const { computeSigningKey } = require("../utils/jwtKey");
 
 function readToken(req) {
   const header = req.headers.authorization || "";
@@ -11,28 +10,41 @@ function readToken(req) {
 }
 
 /**
+ * Verifies a token against the specific user it claims to be, not one
+ * secret shared by every account. jwt.decode() reads the unverified
+ * payload just far enough to get the claimed user id, then jwt.verify()
+ * checks the signature against THAT user's derived key (see
+ * utils/jwtKey.js). A token can never verify as a different user than the
+ * one it was actually signed for, and rotating one user's secret can never
+ * invalidate anyone else's session.
+ */
+async function verifyAndLoadUser(token) {
+  const unverified = jwt.decode(token);
+  if (!unverified || !unverified.sub) return null;
+
+  const user = await db.findUserById(unverified.sub);
+  if (!user) return null;
+
+  const signingKey = computeSigningKey(user);
+  if (!signingKey) return null;
+
+  jwt.verify(token, signingKey); // throws if invalid/expired/mismatched
+  return user;
+}
+
+/**
  * Attaches req.user if a valid token is present, but never blocks the
  * request otherwise. CodeAtlas lets anyone run a scan; being logged in
  * just means the scan gets attributed to your account so it shows up
  * in "My Scans" instead of the anonymous public feed.
  */
-function optionalAuth(req, res, next) {
+async function optionalAuth(req, res, next) {
   const token = readToken(req);
   if (!token) return next();
 
   try {
-    const payload = jwt.verify(token, JWT_SECRET);
-    // The JWT's signature being valid only proves it was issued by us at
-    // some point in its 7-day lifetime - it doesn't prove the user row it
-    // points at still exists (e.g. the DB was reset/reseeded, or the
-    // account was otherwise removed, while the token was still unexpired).
-    // Attaching a dangling id here would later blow up as a FOREIGN KEY
-    // constraint failure when that id is written to scans.user_id, so we
-    // confirm the user is real before treating the request as authed.
-    const user = db.findUserById(payload.sub);
-    if (user) {
-      req.user = { id: user.id, email: user.email };
-    }
+    const user = await verifyAndLoadUser(token);
+    if (user) req.user = { id: user.id, email: user.email };
   } catch (error) {
     // Invalid/expired token - treat the request as anonymous instead
     // of erroring, since auth here is additive, not load-bearing.
@@ -44,15 +56,14 @@ function optionalAuth(req, res, next) {
  * Hard-blocks the request unless a valid token is present. Used for
  * account-scoped actions like deleting a scan.
  */
-function requireAuth(req, res, next) {
+async function requireAuth(req, res, next) {
   const token = readToken(req);
   if (!token) {
     return res.status(401).json({ error: "Authentication required." });
   }
 
   try {
-    const payload = jwt.verify(token, JWT_SECRET);
-    const user = db.findUserById(payload.sub);
+    const user = await verifyAndLoadUser(token);
     if (!user) {
       return res.status(401).json({ error: "Invalid or expired session." });
     }
